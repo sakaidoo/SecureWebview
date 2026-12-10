@@ -204,7 +204,7 @@ export const FileGridCard: React.FC<FileGridCardProps> = ({
               <Eye className="w-3.5 h-3.5" />
               Open Viewer
             </button>
-            <button
+            {/* <button
               type="button"
               onClick={handleGenerateLink}
               disabled={isGeneratingLink}
@@ -212,7 +212,7 @@ export const FileGridCard: React.FC<FileGridCardProps> = ({
             >
               <Link2 className="w-3.5 h-3.5" />
               {isGeneratingLink ? 'Generating...' : 'Generate Link'}
-            </button>
+            </button> */}
           </div>
           <button
             type="button"

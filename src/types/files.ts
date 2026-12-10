@@ -24,6 +24,11 @@ export interface SecurityViolation {
     | 'CANVAS_EXTRACTION'
     | 'DEVTOOLS_ATTEMPT'
     | 'SCREEN_CAPTURE_API'
+    | 'SCREENSHOT_ATTEMPT'
+    | 'COPY_ATTEMPT'
+    | 'TEXT_SELECTION_ATTEMPT'
+    | 'PRINT_ATTEMPT'
+    | 'FOCUS_LOST'
     | 'PROTECTION_BYPASS';
   reason: string;
   timestamp: number;

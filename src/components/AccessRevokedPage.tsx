@@ -20,17 +20,25 @@ export const AccessRevokedPage: React.FC<AccessRevokedPageProps> = ({
     : 'Just now';
 
   return (
-    <main className="min-h-screen bg-slate-950 text-slate-100 flex items-center justify-center px-6 py-12">
-      <section className="w-full max-w-xl rounded-2xl border border-red-900/60 bg-slate-900 p-8">
+    <main className="min-h-screen bg-slate-950 text-slate-100 flex items-center justify-center px-6 py-12 protected-surface">
+      <section className="w-full max-w-xl rounded-2xl border border-red-900/70 bg-slate-900 p-8 shadow-2xl">
         <div className="flex items-center gap-3 text-red-400">
           <ShieldOff className="w-7 h-7 shrink-0" />
-          <h1 className="text-xl font-bold text-white">Access Disabled &amp; Redirected</h1>
+          <div>
+            <p className="text-[11px] font-mono uppercase tracking-wider text-red-400/90">
+              ERR_VIEWER_TERMINATED
+            </p>
+            <h1 className="text-xl font-bold text-white">
+              Viewer Crashed — Suspicious Activity Detected
+            </h1>
+          </div>
         </div>
 
         <p className="mt-4 text-sm leading-relaxed text-slate-300">
-          SecureWebview detected an unauthorized userscript, inspection shortcut, or protection
-          bypass attempt. To protect uploaded files from capture or extraction, all in-memory
-          document buffers have been cleared and session access has been immediately revoked.
+          SecureWebview immediately crashed the protected viewer because a copy, screenshot,
+          screen recording, text-selection, focus-loss, inspection, or tampering activity was
+          detected. All canvas framebuffers were synchronously cleared and in-memory file
+          buffers have been zeroed and purged.
         </p>
 
         <div className="mt-6 rounded-xl border border-slate-800 bg-slate-950 p-4 space-y-2 text-xs font-mono tabular-nums">
@@ -41,7 +49,7 @@ export const AccessRevokedPage: React.FC<AccessRevokedPageProps> = ({
             </span>
           </div>
           <div className="flex items-center justify-between gap-4">
-            <span className="text-slate-400">Detected At</span>
+            <span className="text-slate-400">Terminated At</span>
             <span className="text-slate-200">{formattedTime}</span>
           </div>
           <div className="pt-2 border-t border-slate-800 text-slate-300 font-sans">
@@ -52,7 +60,8 @@ export const AccessRevokedPage: React.FC<AccessRevokedPageProps> = ({
 
         <div className="mt-6 flex items-center justify-between gap-4 pt-4 border-t border-slate-800">
           <span className="text-xs text-slate-400">
-            Disable any userscripts or extensions before starting a new session.
+            Close any capture tools, extensions, or inspector panels before starting a clean
+            session.
           </span>
           <button
             type="button"

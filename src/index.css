@@ -29,6 +29,7 @@
   user-select: none !important;
   -webkit-touch-callout: none !important;
   -webkit-user-drag: none !important;
+  overscroll-behavior: none;
 }
 
 .protected-surface * {
@@ -37,6 +38,13 @@
   -ms-user-select: none !important;
   user-select: none !important;
   -webkit-touch-callout: none !important;
+  -webkit-user-drag: none !important;
+}
+
+canvas[data-protected-canvas="true"] {
+  pointer-events: none !important;
+  -webkit-user-select: none !important;
+  user-select: none !important;
   -webkit-user-drag: none !important;
 }
 

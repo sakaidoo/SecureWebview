@@ -1,5 +1,7 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
+  ArrowLeft,
   FileUp,
   FolderPlus,
   Lock,
@@ -15,9 +17,12 @@ import {
   formatBytes,
   ingestUploadedFiles,
 } from './utils/fileIngestion';
-import { installProtectionEngine } from './security/protectionEngine';
+import {
+  installProtectionEngine,
+  wipeProtectedDomSynchronously,
+} from './security/protectionEngine';
 import { FileGridCard } from './components/FileGridCard';
-import { ProtectedViewerModal } from './components/ProtectedViewerModal';
+import { ProtectedViewerPage } from './components/ProtectedViewerPage';
 import { AccessRevokedPage } from './components/AccessRevokedPage';
 import { loadSharedFile } from './utils/shareLinks';
 
@@ -40,6 +45,34 @@ function getSharedFileToken(): string | null {
   return match?.[1] ?? null;
 }
 
+function getViewerFileId(): string | null {
+  const match = window.location.hash.match(/^#\/viewer\/(.+)$/);
+  if (!match?.[1]) return null;
+  try {
+    return decodeURIComponent(match[1]);
+  } catch {
+    return match[1];
+  }
+}
+
+function isCrashHash(hash: string): boolean {
+  return hash === '#/viewer-crashed' || hash === '#/access-revoked';
+}
+
+function wipeFileMemory(items: ProtectedFileItem[]): void {
+  for (const item of items) {
+    if (item.buffer) {
+      try {
+        new Uint8Array(item.buffer).fill(0);
+      } catch {
+        // ignore detached buffer errors
+      }
+    }
+    item.buffer = undefined;
+    item.textContent = undefined;
+  }
+}
+
 export function App() {
   const [sessionStamp] = useState(() =>
     Math.random().toString(36).slice(2, 8).toUpperCase()
@@ -47,7 +80,7 @@ export function App() {
   const [revokedViolation, setRevokedViolation] = useState<SecurityViolation | null>(() => {
     const stored = readStoredViolation();
     if (stored) return stored;
-    if (window.location.hash === '#/access-revoked') {
+    if (isCrashHash(window.location.hash)) {
       return {
         code: 'PROTECTION_BYPASS',
         reason: 'Session access was restricted due to a security policy redirect.',
@@ -58,13 +91,13 @@ export function App() {
   });
 
   const [files, setFiles] = useState<ProtectedFileItem[]>([]);
-  const [activeFile, setActiveFile] = useState<ProtectedFileItem | null>(null);
+  const [viewerFileId, setViewerFileId] = useState<string | null>(() => getViewerFileId());
+  const [sharedFile, setSharedFile] = useState<ProtectedFileItem | null>(null);
   const [filter, setFilter] = useState<FilterTab>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [isDragging, setIsDragging] = useState(false);
   const [uploadNotice, setUploadNotice] = useState<string | null>(null);
   const [blockedNotice, setBlockedNotice] = useState<string | null>(null);
-  const [windowBlurred, setWindowBlurred] = useState(false);
   const [printScreenCurtain, setPrintScreenCurtain] = useState(false);
   const [loadingSamples, setLoadingSamples] = useState(false);
   const [loadingSharedFile, setLoadingSharedFile] = useState(false);
@@ -73,6 +106,11 @@ export function App() {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const blockedTimerRef = useRef<number | null>(null);
   const printScreenTimerRef = useRef<number | null>(null);
+  const filesRef = useRef<ProtectedFileItem[]>(files);
+  const sharedFileRef = useRef<ProtectedFileItem | null>(sharedFile);
+
+  filesRef.current = files;
+  sharedFileRef.current = sharedFile;
 
   const showBlockedNotice = useCallback((msg: string) => {
     setBlockedNotice(msg);
@@ -85,10 +123,14 @@ export function App() {
   }, []);
 
   const handleSecurityViolation = useCallback((violation: SecurityViolation) => {
-    // Immediately wipe all file data from memory and close viewer
+    wipeProtectedDomSynchronously();
+    wipeFileMemory(filesRef.current);
+    if (sharedFileRef.current) {
+      wipeFileMemory([sharedFileRef.current]);
+    }
     setFiles([]);
-    setActiveFile(null);
-    setWindowBlurred(false);
+    setSharedFile(null);
+    setViewerFileId(null);
     setPrintScreenCurtain(false);
     try {
       sessionStorage.setItem(REVOCATION_STORAGE_KEY, JSON.stringify(violation));
@@ -96,14 +138,22 @@ export function App() {
       // ignore storage errors
     }
     setRevokedViolation(violation);
-    window.location.hash = '#/access-revoked';
+    window.location.hash = '#/viewer-crashed';
   }, []);
 
   useEffect(() => {
-    const onHashChange = () => {
-      if (window.location.hash === '#/access-revoked' && !revokedViolation) {
+    const syncRoute = () => {
+      if (revokedViolation) {
+        if (!isCrashHash(window.location.hash)) {
+          window.location.hash = '#/viewer-crashed';
+        }
+        return;
+      }
+      if (isCrashHash(window.location.hash)) {
+        wipeFileMemory(filesRef.current);
         setFiles([]);
-        setActiveFile(null);
+        setSharedFile(null);
+        setViewerFileId(null);
         setRevokedViolation(
           readStoredViolation() || {
             code: 'PROTECTION_BYPASS',
@@ -111,10 +161,13 @@ export function App() {
             timestamp: Date.now(),
           }
         );
+        return;
       }
+      setViewerFileId(getViewerFileId());
     };
-    window.addEventListener('hashchange', onHashChange);
-    return () => window.removeEventListener('hashchange', onHashChange);
+
+    window.addEventListener('hashchange', syncRoute);
+    return () => window.removeEventListener('hashchange', syncRoute);
   }, [revokedViolation]);
 
   useEffect(() => {
@@ -126,18 +179,18 @@ export function App() {
       if (!token) {
         setLoadingSharedFile(false);
         setSharedFileError(null);
-        setActiveFile(null);
+        setSharedFile(null);
         return;
       }
 
       setLoadingSharedFile(true);
       setSharedFileError(null);
       try {
-        const sharedFile = await loadSharedFile(token);
-        if (!cancelled) setActiveFile(sharedFile);
+        const loaded = await loadSharedFile(token);
+        if (!cancelled) setSharedFile(loaded);
       } catch (error) {
         if (!cancelled) {
-          setActiveFile(null);
+          setSharedFile(null);
           setSharedFileError(
             error instanceof Error ? error.message : 'This share link is unavailable.'
           );
@@ -155,13 +208,22 @@ export function App() {
     };
   }, [revokedViolation]);
 
+  const activeViewerFile = useMemo(() => {
+    if (sharedFile) return sharedFile;
+    if (!viewerFileId) return null;
+    return files.find((item) => item.id === viewerFileId) ?? null;
+  }, [files, viewerFileId, sharedFile]);
+
+  const isViewerPageOpen = activeViewerFile !== null;
+
   useEffect(() => {
     if (revokedViolation) return;
     const cleanup = installProtectionEngine({
+      strictViewerMode: isViewerPageOpen,
       onViolation: handleSecurityViolation,
       onBlockedAction: showBlockedNotice,
-      onWindowBlurChange: (blurred) => {
-        setWindowBlurred(blurred);
+      onWindowBlurChange: () => {
+        // Viewer page crashes immediately via strictViewerMode on blur/visibilitychange.
       },
       onPrintScreenCurtain: () => {
         setPrintScreenCurtain(true);
@@ -174,7 +236,7 @@ export function App() {
       },
     });
     return cleanup;
-  }, [revokedViolation, handleSecurityViolation, showBlockedNotice]);
+  }, [revokedViolation, isViewerPageOpen, handleSecurityViolation, showBlockedNotice]);
 
   const handleResetSession = useCallback(() => {
     try {
@@ -183,7 +245,8 @@ export function App() {
       // ignore
     }
     setFiles([]);
-    setActiveFile(null);
+    setSharedFile(null);
+    setViewerFileId(null);
     setRevokedViolation(null);
     window.location.hash = '#/';
   }, []);
@@ -218,27 +281,37 @@ export function App() {
     }
   }, []);
 
+  const handleOpenViewer = useCallback((file: ProtectedFileItem) => {
+    setViewerFileId(file.id);
+    window.location.hash = `#/viewer/${encodeURIComponent(file.id)}`;
+    window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+  }, []);
+
+  const handleBackToVault = useCallback(() => {
+    setViewerFileId(null);
+    setSharedFile(null);
+    window.location.hash = '#/';
+  }, []);
+
   const handleRemoveFile = useCallback(
     (id: string) => {
-      setFiles((prev) => prev.filter((item) => item.id !== id));
-      if (activeFile?.id === id) {
-        setActiveFile(null);
+      setFiles((prev) => {
+        const removed = prev.filter((item) => item.id === id);
+        wipeFileMemory(removed);
+        return prev.filter((item) => item.id !== id);
+      });
+      if (viewerFileId === id) {
+        setViewerFileId(null);
+        window.location.hash = '#/';
       }
     },
-    [activeFile]
+    [viewerFileId]
   );
 
   const handleUpdatePageCount = useCallback((id: string, pageCount: number) => {
     setFiles((prev) =>
       prev.map((item) => (item.id === id ? { ...item, pageCount } : item))
     );
-  }, []);
-
-  const handleCloseViewer = useCallback(() => {
-    setActiveFile(null);
-    if (window.location.hash.startsWith('#/share/')) {
-      window.location.hash = '#/';
-    }
   }, []);
 
   const filteredFiles = useMemo(() => {
@@ -274,7 +347,42 @@ export function App() {
     );
   }
 
-  const viewerCurtainActive = printScreenCurtain || (activeFile !== null && windowBlurred);
+  // Dedicated full-page Viewer route (replaces the Vault page instead of opening a popup)
+  if (activeViewerFile) {
+    return (
+      <ProtectedViewerPage
+        file={activeViewerFile}
+        sessionStamp={sessionStamp}
+        onBack={handleBackToVault}
+      />
+    );
+  }
+
+  // Missing in-memory file for a direct/refreshed #/viewer/:id URL
+  if (viewerFileId) {
+    return (
+      <main className="min-h-screen bg-slate-950 text-slate-100 flex items-center justify-center px-6 py-12 protected-surface">
+        <section className="w-full max-w-md rounded-2xl border border-slate-800 bg-slate-900 p-8 text-center">
+          <AlertTriangle className="w-9 h-9 text-amber-400 mx-auto" />
+          <h1 className="mt-4 text-lg font-semibold text-white">
+            Viewer Session Expired
+          </h1>
+          <p className="mt-2 text-xs leading-relaxed text-slate-300">
+            Protected files are kept strictly in active tab memory and are not persisted across
+            full page reloads. Return to the vault to re-open or upload the file.
+          </p>
+          <button
+            type="button"
+            onClick={handleBackToVault}
+            className="mt-6 inline-flex items-center gap-2 rounded-lg bg-blue-600 hover:bg-blue-500 px-4 py-2 text-xs font-medium text-white cursor-pointer"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            Return to Vault
+          </button>
+        </section>
+      </main>
+    );
+  }
 
   return (
     <div className="min-h-screen flex flex-col bg-slate-50 text-slate-900 protected-surface">
@@ -367,8 +475,8 @@ export function App() {
               </h1>
               <p className="mt-2 text-sm text-slate-600 leading-relaxed">
                 Upload PDF documents, images, and project source files (.txt, .cs, .cpp) to
-                inspect them inside a rasterized, read-only grid. Selection, copying, downloads,
-                and screenshot shortcuts are blocked across the session.
+                inspect them on a dedicated protected viewer page. Any copy, selection,
+                capture, or tampering activity immediately crashes the viewer.
               </p>
             </div>
 
@@ -515,8 +623,9 @@ export function App() {
                 <button
                   type="button"
                   onClick={() => {
+                    wipeFileMemory(files);
                     setFiles([]);
-                    setActiveFile(null);
+                    setViewerFileId(null);
                   }}
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-600 hover:text-red-600 border border-slate-200 bg-white rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 >
@@ -565,7 +674,7 @@ export function App() {
                   key={file.id}
                   file={file}
                   sessionStamp={sessionStamp}
-                  onOpen={setActiveFile}
+                  onOpen={handleOpenViewer}
                   onRemove={handleRemoveFile}
                   onUpdatePageCount={handleUpdatePageCount}
                 />
@@ -584,22 +693,22 @@ export function App() {
               Active View Protection Rules
             </h2>
             <p className="text-sm text-slate-600 leading-relaxed">
-              Local uploads stay in session memory until you generate a share link. Shared files
-              are stored on the server and rasterized onto watermarked HTML5 canvases. No raw
-              download links, browser PDF toolbars, or selectable DOM text nodes are exposed.
+              Local uploads stay in session memory and open inside a dedicated viewer page
+              rasterized onto watermarked HTML5 canvases. No raw download links, browser PDF
+              toolbars, or selectable DOM text nodes are exposed.
             </p>
             <ul className="pt-2 space-y-2 text-xs text-slate-600">
               <li>
                 01. Clipboard copy, cut, drag-and-drop, text selection, and context menus are
-                disabled across the viewer.
+                blocked and immediately crash the viewer page.
               </li>
               <li>
-                02. Print dialogs and print stylesheets hide page content; PrintScreen and window
-                blur trigger an immediate privacy curtain.
+                02. Print dialogs, screenshot shortcuts, screen capture APIs, and focus loss
+                synchronously wipe canvases and crash the viewer page.
               </li>
               <li>
                 03. Userscript managers, runtime script injection, canvas extraction calls, and
-                inspector shortcuts wipe memory and redirect immediately.
+                DevTools inspection immediately purge memory and terminate the viewer.
               </li>
             </ul>
           </div>
@@ -636,22 +745,12 @@ export function App() {
       <footer className="border-t border-slate-200 bg-white">
         <div className="max-w-7xl mx-auto px-6 py-4 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-slate-500">
           <span>SecureWebview · Protected Local Session</span>
-          <span>Local uploads in memory · Share links stored on server</span>
+          <span>Local uploads in memory · Dedicated lockdown viewer page</span>
         </div>
       </footer>
 
-      {/* Protected Fullscreen Modal Viewer */}
-      {activeFile && (
-        <ProtectedViewerModal
-          file={activeFile}
-          sessionStamp={sessionStamp}
-          privacyCurtain={viewerCurtainActive}
-          onClose={handleCloseViewer}
-        />
-      )}
-
-      {/* Global Privacy Curtain on PrintScreen when modal is closed */}
-      {!activeFile && printScreenCurtain && (
+      {/* Global Privacy Curtain on PrintScreen on Vault page */}
+      {printScreenCurtain && (
         <div
           data-security-guard="true"
           className="fixed inset-0 z-50 flex flex-col items-center justify-center bg-slate-950/95 px-6 text-center text-white"
